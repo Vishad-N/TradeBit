@@ -10,8 +10,8 @@ const LINKS = [
 
 export function Brand() {
   return (
-    <a className="brand" href="#top" aria-label="Trade Bit home">
-      trade<b>bit</b>
+    <a className="brand" href="#top" aria-label="TradeBit India home">
+      trade<b>bit</b> india
     </a>
   )
 }

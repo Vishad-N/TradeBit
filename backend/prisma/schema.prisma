@@ -133,6 +133,10 @@ model TaskSubmission {
   submittedAt     DateTime         @default(now())
   reviewedAt      DateTime?
   reviewedById    String?
+  /// The books this approval granted (empty unless APPROVED), kept even if the task's book list changes later.
+  grantedBookIds   String[]        @default([])
+  /// When what this approval granted ends. Null = no expiry.
+  grantedExpiresAt DateTime?
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 

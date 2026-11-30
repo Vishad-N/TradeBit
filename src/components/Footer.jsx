@@ -33,8 +33,8 @@ export default function Footer() {
         <div className="f-grid">
           <div>
             <BrandMark />
-            <p>Trading education built on structure, risk and discipline — for people who want to understand the market, not gamble on it.</p>
-            <div className="f-social" role="group" aria-label="TradeBit on other platforms">
+            <p>Trading education built on structure, risk and discipline — for people who want to understand the market, not gamble on it. Learn from a Dubai based trader.</p>
+            <div className="f-social" role="group" aria-label="TradeBit India on other platforms">
               {SOCIALS.filter(s => links[s.key]).map(({ key, label, variant }) => (
                 <a key={key} className={`fbtn${variant === 'primary' ? ' fbtn-primary' : ''}`} href={links[key]} target="_blank" rel="noopener noreferrer">
                   <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS[key]}</svg>
@@ -48,7 +48,7 @@ export default function Footer() {
         </div>
         <div className="risk">
           <Disclaimer tone="dark" />
-          <p>© 2026 TradeBit</p>
+          <p>© 2026 TradeBit India</p>
         </div>
       </div>
     </footer>

@@ -245,7 +245,7 @@ async function main() {
   assert.equal(bookStatus((await call('POST', `/reading/tasks/${task.id}/submit`, { token: C })).data, bookId).state, 'PENDING_REVIEW');
   ok('rejected user resubmits -> PENDING_REVIEW again');
   assert.equal((await call('PATCH', `/admin/reading/requests/${reqOf('rahul@test.dev').id}/reject`, { token: ADMIN, body: {} })).data.status, 'REJECTED');
-  assert.equal((await statusOf(A, bookId)).state, 'ACCESS_REVOKED');
+  assert.equal((await statusOf(A, bookId)).state, 'REJECTED'); // access is closed (403 below) and the reader may submit again
   assert.equal((await call('GET', `/reading/books/${bookId}/pages/1`, { token: A, headers: { 'X-Reading-Session': resume.sessionToken } })).status, 403);
   ok('rejecting an approved request revokes access immediately (page API 403)');
 
@@ -254,7 +254,8 @@ async function main() {
   const tasks = (await call('GET', '/admin/tasks', { token: ADMIN })).data;
   assert.equal(tasks.filter((t) => t.isActive).length, 2);
   assert.deepEqual(tasks.find((t) => t.id === task2.id).books.map((b) => b.id), [bookId]);
-  assert.equal((await statusOf(B, bookId)).task.id, task2.id);
+  assert.equal((await statusOf(ADMIN, bookId)).task.id, task2.id, 'a reader with no request gets the newest task');
+  assert.deepEqual([(await statusOf(B, bookId)).state, (await statusOf(B, bookId)).task.id], ['PENDING_REVIEW', task.id], 'a pending request stays visible');
   assert.equal((await call('GET', '/admin/reading/requests', { token: ADMIN })).data.length, 3);
   ok('publishing a task no longer switches others off; old submissions are kept');
 
@@ -400,7 +401,8 @@ async function main() {
 
   await call('PATCH', `/admin/reading/requests/${reqF.id}/reject`, { token: ADMIN, body: {} });
   const afterReject = (await call('GET', '/reading/library', { token: F })).data;
-  assert.equal([book2, book3, book4].every((id) => afterReject.books.find((b) => b.id === id).state === 'REVOKED'), true);
+  assert.equal([book2, book3, book4].every((id) => afterReject.books.find((b) => b.id === id).state === 'REJECTED'), true);
+  for (const id of [book2, book3, book4]) assert.equal((await call('POST', `/reading/books/${id}/session`, { token: F })).status, 403, 'and none of them opens');
   ok('rejecting the approval withdraws every book the task unlocked');
 
   console.log('Admin book lifecycle / unavailable');

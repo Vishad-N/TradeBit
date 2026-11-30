@@ -103,8 +103,9 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .nav{position:fixed;inset:0 0 auto;z-index:100;padding:22px var(--g);transition:background .6s var(--ease),padding .6s var(--ease),color .6s,border-color .6s,backdrop-filter .6s;border-bottom:1px solid transparent}
 .nav-in{max-width:var(--max);margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:24px}
 .nav.solid{padding:12px var(--g);background:rgba(21,24,20,.8);backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3);border-color:var(--pl-12);color:var(--l)}
-.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:19px;letter-spacing:.2em}
-.brand svg{width:30px;height:30px}
+.brand{display:flex;align-items:center;flex:none;white-space:nowrap;gap:12px;font-weight:700;font-size:19px;letter-spacing:.2em}
+.brand svg{width:30px;height:30px;flex:none}
+.brand-in{display:inline-block;margin-left:2px;padding:3px 3px 3px 5px;border-radius:5px;background:var(--lime);color:var(--c);font-style:normal;font-size:.5em;line-height:1;letter-spacing:.16em;vertical-align:.3em}
 .brand small{display:block;font-size:8.5px;letter-spacing:.3em;font-weight:500;opacity:.6;margin-top:-3px}
 .links{display:flex;align-items:center;gap:34px;list-style:none;font-size:12px;font-weight:600;letter-spacing:.16em}
 .links a{position:relative;opacity:.72;transition:opacity .3s;padding:8px 0}
@@ -750,7 +751,7 @@ footer{background:var(--c);color:var(--l-60);border-top:1px solid var(--lime);pa
   :root{--r-trust:32px;--r-sol:56px;--r-cap:48px;--r-plat:40px;--r-offer:56px;--r-faq:40px;--overlap:40px;--hero-cap:clamp(70px,18vw,130px);--arch-h:clamp(140px,40vw,220px)}
   body{font-size:15px}
   .nav-cta{padding:11px 14px;font-size:10px;letter-spacing:.1em;gap:8px}
-  .brand{font-size:16px;gap:9px}.brand svg{width:26px;height:26px}
+  .brand{font-size:14px;gap:8px;letter-spacing:.12em}.brand svg{width:26px;height:26px}
   .burger{width:40px;height:40px}
   .nav-in{gap:10px}
   .readout{top:auto}

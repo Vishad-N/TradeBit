@@ -7,7 +7,7 @@ export default function LegalLayout() {
     <>
       <header className="nav solid">
         <div className="nav-in">
-          <BrandMark aria-label="TradeBit home" />
+          <BrandMark aria-label="TradeBit India home" />
           <nav aria-label="Primary" style={{ marginLeft: 'auto' }}>
             <ul className="links">
               <li>

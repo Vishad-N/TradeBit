@@ -107,14 +107,14 @@ export function TaskPanel({ book, busy, error, onClose, onSubmit }) {
           </div>
         )}
         {state === 'NO_TASK' && <p className="lib-note lib-p-3">There is no task for this book yet. Please check back soon.</p>}
-        {state === 'EXPIRED' && <p className="lib-note lib-p-3">Your reading access has expired. Please contact the team to renew it.</p>}
+        {state === 'EXPIRED' && <p className="lib-note lib-p-3">Your reading access has expired. {book.canRenew ? 'Ask to renew it and an admin will review your request.' : 'Please contact the team to renew it.'}</p>}
         {state === 'REVOKED' && <p className="lib-note lib-p-3">Your reading access to this book was removed. Please contact the team if you think this is a mistake.</p>}
 
         {book.freeLabel && state !== 'CLUB_ONLY' && (
           <p className="lib-note lib-p-3">This book is also free to read on <b>{book.freeLabel}</b>, no task needed.</p>
         )}
 
-        {task && (state === 'LOCKED' || state === 'REJECTED' || state === 'PENDING_REVIEW') && (
+        {task && (state === 'LOCKED' || state === 'REJECTED' || state === 'PENDING_REVIEW' || book.canRenew) && (
           <>
             {state === 'REJECTED' && (
               <div className="rd-notice lib-p-3" role="status">
@@ -148,7 +148,7 @@ export function TaskPanel({ book, busy, error, onClose, onSubmit }) {
               </div>
             ) : (
               <button type="button" className="btn btn-lime lib-submit lib-p-5" onClick={onSubmit} disabled={busy}>
-                {busy ? 'Submitting…' : state === 'REJECTED' ? 'Submit again' : 'Mark as Completed'} <span className="ar">→</span>
+                {busy ? 'Submitting…' : state === 'REJECTED' ? 'Submit again' : book.canRenew ? 'Request renewal' : 'Mark as Completed'} <span className="ar">→</span>
               </button>
             )}
           </>

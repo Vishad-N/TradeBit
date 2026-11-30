@@ -60,7 +60,7 @@ export default function Nav({ solid, activeHref, menuOpen, onToggleMenu, onClose
     <>
       <header className={solid ? 'nav solid' : 'nav'}>
         <div className="nav-in">
-          <BrandMark aria-label="TradeBit home" />
+          <BrandMark aria-label="TradeBit India home" />
           <nav aria-label="Primary">
             <ul className="links">
               <li><Link to="/1-percent-club" className="club-link" aria-current={pathname === '/1-percent-club' ? 'page' : undefined}><span aria-hidden="true">★</span> 1% CLUB</Link></li>

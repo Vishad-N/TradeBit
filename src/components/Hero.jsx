@@ -362,7 +362,7 @@ export default function Hero({ onPlayVideo }) {
       <div className="hx-cross" aria-hidden="true"><i className="hx-v"></i><i className="hx-h"></i><span className="hx-tag"></span></div>
 
       <div className="hero-copy">
-        <span className="label sc-label-in">The Modern Trading Framework</span>
+        <span className="label sc-label-in">Dubai Based Trader · The Modern Trading Framework</span>
         <h1 id="hero-t" className="sc-h1" aria-label="Read the market. Differently.">
           <span className="sc-ln"><span><Chars text="Read the market." start={0.2} /></span></span>
           <span className="sc-ln"><span><Chars text="Differently." start={0.75} gold /></span></span>

@@ -10,7 +10,7 @@ export default function Footer() {
           advisors or analysts. All content, charts, and analysis are for educational purposes. Trading involves
           significant financial risk.
         </p>
-        <p>© {new Date().getFullYear()} Trade Bit. All rights reserved.</p>
+        <p>© {new Date().getFullYear()} TradeBit India. All rights reserved.</p>
       </div>
     </footer>
   )

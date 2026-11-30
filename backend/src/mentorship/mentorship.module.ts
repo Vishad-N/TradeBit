@@ -29,6 +29,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { AuthGuard, AuthUser, CurrentUser, Roles } from '../auth/auth.guard';
 import { forgetAccess } from '../reading/access-memo';
+import { lockReaderGrants, reconcileAccess } from '../reading/grants';
 
 const NETWORK = 'TRC20';
 const MAX_SHOT_BYTES = 5 * 1024 * 1024;
@@ -213,13 +214,14 @@ export class MentorshipService {
     return { body: await this.storage.get(p.screenshotKey), mime: MIME[ext] || 'application/octet-stream' };
   }
 
-  /** Activates the mentorship and unlocks every ready book. Existing ACTIVE reading rows (e.g. from an approved task) are left alone. */
+  /** Activates the mentorship and unlocks every ready book. Access that is already open with no end date is left alone; open access with an expiry has it lifted. */
   private async grantAccess(tx: Prisma.TransactionClient, userId: string, now: Date) {
+    await lockReaderGrants(tx, userId);
     await tx.mentorshipAccess.upsert({ where: { userId }, update: { status: 'ACTIVE', grantedAt: now }, create: { userId, status: 'ACTIVE', grantedAt: now } });
     const books = await tx.book.findMany({ where: { isActive: true, status: 'READY' }, select: { id: true } });
     for (const b of books) {
       const row = await tx.readingAccess.findUnique({ where: { userId_bookId: { userId, bookId: b.id } } });
-      if (row?.status === 'ACTIVE') continue;
+      if (row?.status === 'ACTIVE' && row.expiresAt === null) continue;
       await tx.readingAccess.upsert({
         where: { userId_bookId: { userId, bookId: b.id } },
         update: { status: 'ACTIVE', grantedAt: now, expiresAt: null, source: 'MENTORSHIP' },
@@ -254,12 +256,14 @@ export class MentorshipService {
     const p = await this.getOrThrow(id);
     const wasApproved = p.status === 'APPROVED';
     await this.prisma.$transaction(async (tx) => {
+      await lockReaderGrants(tx, p.userId);
       const done = await tx.mentorshipPayment.updateMany({ where: { id, status: { not: 'REJECTED' } }, data: { status: 'REJECTED', rejectionReason: reason?.trim() || null, reviewedAt: new Date(), reviewedById: admin.id } });
       if (done.count === 0) throw new ConflictException('This payment is already rejected.');
       if (wasApproved) {
         // Withdrawing an approval also withdraws what it granted, but not book access earned another way.
         await tx.mentorshipAccess.updateMany({ where: { userId: p.userId, status: 'ACTIVE' }, data: { status: 'REVOKED' } });
-        await tx.readingAccess.updateMany({ where: { userId: p.userId, source: 'MENTORSHIP', status: 'ACTIVE' }, data: { status: 'REVOKED' } });
+        const held = await tx.readingAccess.findMany({ where: { userId: p.userId, source: 'MENTORSHIP', status: 'ACTIVE' }, select: { bookId: true } });
+        await reconcileAccess(tx, p.userId, held.map((a) => a.bookId)); // approved tasks keep what they granted
       }
     });
     forgetAccess(p.userId);

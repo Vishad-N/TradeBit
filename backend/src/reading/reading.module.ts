@@ -32,6 +32,7 @@ import { pageKey } from '../books/books.module';
 import { auditDelete } from '../audit/audit';
 import { computeWindow, covers, FreeScheduleService } from './free-schedule';
 import { forgetAccess, getAccess, setAccess } from './access-memo';
+import { grantFromTask, lockReaderGrants, reconcileAccess } from './grants';
 
 // ---------- DTOs ----------
 class SaveProgressDto {
@@ -152,25 +153,38 @@ export class ReadingService {
 
   /**
    * An approved task submission unlocks every book linked to that task. Approval already granted the books linked
-   * at the time; this covers books added to the task later (only for books the user has no access row for at all).
+   * at the time; this covers books added to the task later, and records them on the approval so that withdrawing
+   * it takes them back too. A book whose access has since been closed is not re-opened.
    */
   private async syncTaskAccess(userId: string) {
-    const subs = await this.prisma.taskSubmission.findMany({
-      where: { userId, status: 'APPROVED' },
-      select: { reviewedAt: true, task: { select: { books: { select: { bookId: true, book: { select: { clubOnly: true } } } } } } },
-    });
-    if (!subs.length) return;
-    const have = new Set((await this.prisma.readingAccess.findMany({ where: { userId }, select: { bookId: true } })).map((a) => a.bookId));
-    const days = Number(process.env.READING_ACCESS_DAYS);
-    for (const sub of subs) {
-      for (const { bookId, book } of sub.task.books) {
-        if (book.clubOnly || have.has(bookId)) continue;
-        have.add(bookId);
-        const base = sub.reviewedAt ?? new Date();
-        const expiresAt = days > 0 ? new Date(base.getTime() + days * 86_400_000) : null;
-        await this.prisma.readingAccess.create({ data: { userId, bookId, status: 'ACTIVE', source: 'TASK', expiresAt } }).catch(() => undefined);
+    if (!(await this.unsyncedGrants(this.prisma, userId)).length) return; // the usual case: no lock, no writes
+    await this.prisma.$transaction(async (tx) => {
+      await lockReaderGrants(tx, userId);
+      const now = new Date();
+      for (const { submissionId, expiresAt, bookIds } of await this.unsyncedGrants(tx, userId)) {
+        for (const bookId of bookIds) await grantFromTask(tx, userId, bookId, expiresAt, now);
+        await tx.taskSubmission.update({ where: { id: submissionId }, data: { grantedBookIds: { push: bookIds } } });
       }
-    }
+    });
+    forgetAccess(userId);
+  }
+
+  /** Per approved submission: books its task now links that the approval has not granted yet. */
+  private async unsyncedGrants(db: Prisma.TransactionClient, userId: string) {
+    const subs = await db.taskSubmission.findMany({
+      where: { userId, status: 'APPROVED' },
+      select: { id: true, grantedBookIds: true, grantedExpiresAt: true, task: { select: { books: { select: { bookId: true, book: { select: { clubOnly: true } } } } } } },
+    });
+    if (!subs.length) return [];
+    const rows = await db.readingAccess.findMany({ where: { userId }, select: { bookId: true, status: true } });
+    const closed = new Set(rows.filter((r) => r.status !== 'ACTIVE').map((r) => r.bookId));
+    return subs
+      .map((sub) => ({
+        submissionId: sub.id,
+        expiresAt: sub.grantedExpiresAt,
+        bookIds: sub.task.books.filter((b) => !b.book.clubOnly && !closed.has(b.bookId) && !sub.grantedBookIds.includes(b.bookId)).map((b) => b.bookId),
+      }))
+      .filter((x) => x.bookIds.length);
   }
 
   // ---------- user: library ----------
@@ -217,25 +231,48 @@ export class ReadingService {
       const freeSoon = freeCovered && window ? { freeLabel: window.label, freeStartsAt: window.nextStartsAt } : {};
 
       // The newest active task that links this book is the one that opens it.
-      const task = b.taskBooks.map((x) => x.task).filter((t) => t.isActive).sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime())[0];
-      const taskInfo = task && {
-        id: task.id,
-        title: task.title,
-        description: task.description,
-        unlocks: task.books.map((x) => x.book).filter((x) => x.isActive && x.status === 'READY').map((x) => ({ id: x.id, title: x.title })),
-      };
+      const linked = b.taskBooks.map((x) => x.task);
+      const task = linked.filter((t) => t.isActive).sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime())[0];
+      const describe = (t: (typeof linked)[number]) => ({
+        id: t.id,
+        title: t.title,
+        description: t.description,
+        unlocks: t.books.map((x) => x.book).filter((x) => x.isActive && x.status === 'READY').map((x) => ({ id: x.id, title: x.title })),
+      });
+      const taskInfo = task && describe(task);
+      /** This reader's request in the given status (latest decision first, else latest submission), among the tasks that link this book. */
+      const latestRequest = (status: SubmissionStatus, from: typeof linked) =>
+        from
+          .flatMap((t) => {
+            const sub = submissionBy.get(t.id);
+            return sub?.status === status ? [{ task: t, sub }] : [];
+          })
+          .sort((x, y) => (y.sub.reviewedAt ?? y.sub.submittedAt).getTime() - (x.sub.reviewedAt ?? x.sub.submittedAt).getTime())[0];
 
       if (access?.status === 'ACTIVE' && !(access.expiresAt && access.expiresAt <= now)) {
         return { ...base, state: 'UNLOCKED' as const, ...resume, task: null };
       }
-      if (access?.status === 'REVOKED') return { ...base, ...freeSoon, state: 'REVOKED' as const, task: taskInfo ?? null };
-      if (access) return { ...base, ...freeSoon, state: 'EXPIRED' as const, task: taskInfo ?? null };
+      if (access) {
+        // Access ended. What the reader can do next depends on their requests, so those come first.
+        const waiting = latestRequest('PENDING_REVIEW', linked);
+        if (waiting) return { ...base, ...freeSoon, state: 'PENDING_REVIEW' as const, task: describe(waiting.task), submittedAt: waiting.sub.submittedAt };
+        const active = linked.filter((t) => t.isActive);
+        const renewable = access.status !== 'REVOKED' ? latestRequest('APPROVED', active.filter((t) => submissionBy.get(t.id)?.grantedBookIds.includes(b.id))) : undefined;
+        if (renewable) return { ...base, ...freeSoon, state: 'EXPIRED' as const, task: describe(renewable.task), canRenew: true };
+        const rejected = latestRequest('REJECTED', active);
+        if (rejected) return { ...base, ...freeSoon, state: 'REJECTED' as const, task: describe(rejected.task), rejectionReason: rejected.sub.rejectionReason };
+        if (access.status === 'REVOKED') return { ...base, ...freeSoon, state: 'REVOKED' as const, task: taskInfo ?? null };
+        return { ...base, ...freeSoon, state: 'EXPIRED' as const, task: taskInfo ?? null };
+      }
+      // A request still waiting is shown even if a newer task now links this book (or its own task was switched off).
+      const waiting = latestRequest('PENDING_REVIEW', linked);
+      if (waiting) return { ...base, ...freeSoon, state: 'PENDING_REVIEW' as const, task: describe(waiting.task), submittedAt: waiting.sub.submittedAt };
       if (!task) return { ...base, ...freeSoon, state: 'NO_TASK' as const, task: null };
 
       const sub = submissionBy.get(task.id);
       if (!sub) return { ...base, ...freeSoon, state: 'LOCKED' as const, task: taskInfo };
       if (sub.status === 'REJECTED') return { ...base, ...freeSoon, state: 'REJECTED' as const, task: taskInfo, rejectionReason: sub.rejectionReason };
-      // PENDING_REVIEW, or APPROVED without an access row (should not happen): treat as waiting.
+      // APPROVED without an access row (should not happen): treat as waiting.
       return { ...base, ...freeSoon, state: 'PENDING_REVIEW' as const, task: taskInfo, submittedAt: sub.submittedAt };
     });
 
@@ -261,6 +298,14 @@ export class ReadingService {
     };
   }
 
+  /** Has access to any of these books run out? (Revoked access is not "expired" and cannot be renewed this way.) */
+  private async hasExpired(userId: string, bookIds: string[]) {
+    const expired = await this.prisma.readingAccess.count({
+      where: { userId, bookId: { in: bookIds }, OR: [{ status: 'EXPIRED' }, { status: 'ACTIVE', expiresAt: { lte: new Date() } }] },
+    });
+    return expired > 0;
+  }
+
   async submit(user: AuthUser, taskId: string) {
     const task = await this.prisma.task.findUnique({ where: { id: taskId }, include: { books: { select: { bookId: true } } } });
     if (!task) throw new NotFoundException({ code: 'TASK_NOT_FOUND', message: 'Task not found.' });
@@ -275,11 +320,15 @@ export class ReadingService {
     // userId always comes from the authenticated session, never from the request body.
     const key = { taskId_userId: { taskId, userId: user.id } };
     const existing = await this.prisma.taskSubmission.findUnique({ where: key });
-    if (existing?.status === 'APPROVED') throw new ConflictException({ code: 'ALREADY_APPROVED', message: 'Your submission was already approved.' });
-    if (existing?.status === 'REJECTED') {
-      await this.prisma.taskSubmission.update({
-        where: key,
-        data: { status: 'PENDING_REVIEW', rejectionReason: null, submittedAt: new Date(), reviewedAt: null, reviewedById: null },
+    if (existing?.status === 'APPROVED' && !(await this.hasExpired(user.id, existing.grantedBookIds))) {
+      throw new ConflictException({ code: 'ALREADY_APPROVED', message: 'Your submission was already approved.' });
+    }
+    if (existing?.status === 'REJECTED' || existing?.status === 'APPROVED') {
+      // Try again after a rejection, or ask to renew expired access: either way an admin reviews it afresh.
+      // Matching on the status just read means a decision made in the meantime is never overwritten.
+      await this.prisma.taskSubmission.updateMany({
+        where: { id: existing.id, status: existing.status },
+        data: { status: 'PENDING_REVIEW', rejectionReason: null, submittedAt: new Date(), reviewedAt: null, reviewedById: null, grantedBookIds: [], grantedExpiresAt: null },
       });
     } else if (!existing) {
       try {
@@ -446,21 +495,24 @@ export class ReadingService {
   }
 
   async approve(id: string, admin: AuthUser) {
-    const sub = await this.prisma.taskSubmission.findUnique({ where: { id }, include: { task: { include: { books: { select: { bookId: true } } } } } });
+    const sub = await this.prisma.taskSubmission.findUnique({ where: { id }, include: { task: { include: { books: { select: { bookId: true, book: { select: { clubOnly: true } } } } } } } });
     if (!sub) throw new NotFoundException('Request not found');
+    const reader = await this.who(sub.userId);
+    // A task never opens a 1% Club book. (Members and admins can open those anyway.)
+    const bookIds = sub.task.books.filter((b) => reader.isClub || reader.isAdmin || !b.book.clubOnly).map((b) => b.bookId);
     const days = Number(process.env.READING_ACCESS_DAYS);
     const expiresAt = days > 0 ? new Date(Date.now() + days * 86_400_000) : null;
     const now = new Date();
     // Approving one task unlocks every book linked to it. The status guard turns a double click (or two admins) into a clear error.
     await this.prisma.$transaction(async (tx) => {
+      await lockReaderGrants(tx, sub.userId);
       const done = await tx.taskSubmission.updateMany({ where: { id, status: { not: 'APPROVED' } }, data: { status: 'APPROVED', rejectionReason: null, reviewedAt: now, reviewedById: admin.id } });
       if (done.count === 0) throw new ConflictException('This request is already approved.');
-      for (const { bookId } of sub.task.books) {
-        await tx.readingAccess.upsert({
-          where: { userId_bookId: { userId: sub.userId, bookId } },
-          update: { status: 'ACTIVE', grantedAt: now, expiresAt },
-          create: { userId: sub.userId, bookId, status: 'ACTIVE', grantedAt: now, expiresAt },
-        });
+      // Throwing here rolls the status back, so the request stays pending instead of looking approved.
+      if (!bookIds.length && sub.task.books.length) throw new ConflictException('Nothing would unlock: every book in this task is now 1% Club only. Make a book public or reject the request.');
+      await tx.taskSubmission.update({ where: { id }, data: { grantedBookIds: bookIds, grantedExpiresAt: expiresAt } });
+      for (const bookId of bookIds) {
+        await grantFromTask(tx, sub.userId, bookId, expiresAt, now);
       }
     });
     forgetAccess(sub.userId);
@@ -468,16 +520,19 @@ export class ReadingService {
   }
 
   async reject(id: string, admin: AuthUser, reason?: string) {
-    const sub = await this.prisma.taskSubmission.findUnique({ where: { id }, include: { task: { include: { books: { select: { bookId: true } } } } } });
+    const sub = await this.prisma.taskSubmission.findUnique({ where: { id }, select: { userId: true } });
     if (!sub) throw new NotFoundException('Request not found');
     await this.prisma.$transaction(async (tx) => {
-      const done = await tx.taskSubmission.updateMany({ where: { id, status: { not: 'REJECTED' } }, data: { status: 'REJECTED', rejectionReason: reason?.trim() || null, reviewedAt: new Date(), reviewedById: admin.id } });
-      if (done.count === 0) throw new ConflictException('This request is already rejected.');
-      // Rejecting a previously approved submission also withdraws the task access it granted (never mentorship access).
-      await tx.readingAccess.updateMany({
-        where: { userId: sub.userId, bookId: { in: sub.task.books.map((b) => b.bookId) }, status: 'ACTIVE', source: 'TASK' },
-        data: { status: 'REVOKED' },
+      await lockReaderGrants(tx, sub.userId);
+      const before = await tx.taskSubmission.findUniqueOrThrow({ where: { id }, select: { grantedBookIds: true } });
+      const done = await tx.taskSubmission.updateMany({
+        where: { id, status: { not: 'REJECTED' } },
+        data: { status: 'REJECTED', rejectionReason: reason?.trim() || null, reviewedAt: new Date(), reviewedById: admin.id, grantedBookIds: [], grantedExpiresAt: null },
       });
+      if (done.count === 0) throw new ConflictException('This request is already rejected.');
+      // Withdraws only what THIS approval granted (nothing for a pending request), and keeps whatever another
+      // approval or a mentorship still gives.
+      await reconcileAccess(tx, sub.userId, before.grantedBookIds);
     });
     forgetAccess(sub.userId);
     return this.getRequest(id);
