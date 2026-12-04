@@ -1,3 +1,4 @@
+import { toast } from '../../lib/toast.js';
 import { useCallback, useEffect, useState } from 'react';
 import { adminApi } from '../../services/readingApi.js';
 
@@ -41,10 +42,12 @@ export default function PaymentsTab() {
     try {
       if (kind === 'approve') await adminApi.approvePayment(row.id);
       else await adminApi.rejectPayment(row.id, reason.trim() || undefined);
+      toast.success(kind === 'approve' ? `Payment from ${row.user.name} approved.` : `Payment from ${row.user.name} rejected.`);
       setOpen(null); setReason('');
       load();
     } catch (e) {
       setMsg(e.message);
+      toast.error(`Could not ${kind} this payment.`, e);
     } finally {
       setBusy(false);
     }

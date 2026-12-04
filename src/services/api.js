@@ -35,8 +35,10 @@ async function toError(res) {
   let body = null;
   try { body = await res.json(); } catch { /* not json */ }
   const raw = body?.message;
-  const message = (Array.isArray(raw) ? raw[0] : raw) || FRIENDLY[res.status] ||
-    (res.status >= 500 ? 'Something went wrong on our side. Please try again.' : 'Request failed.');
+  const given = Array.isArray(raw) ? raw[0] : raw;
+  // The server's bare "Internal server error" tells a person nothing, so it is replaced; real reasons are kept.
+  const message = (given === 'Internal server error' ? null : given) || FRIENDLY[res.status] ||
+    (res.status >= 500 ? 'The server had a problem. Refresh to check the status, then try again in a minute.' : 'Request failed.');
   return new ApiError(res.status, body?.code, typeof message === 'string' ? message : 'Request failed.');
 }
 

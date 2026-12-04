@@ -1,3 +1,4 @@
+import { toast } from '../../lib/toast.js';
 import { typeToConfirm } from '../../lib/confirmDelete.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -332,10 +333,12 @@ function RequestsTab() {
     try {
       if (kind === 'approve') await adminApi.approve(open.id);
       else await adminApi.reject(open.id, reason.trim() || undefined);
+      toast.success(kind === 'approve' ? `Approved. ${open.user.name}'s books are unlocked.` : `Request from ${open.user.name} rejected.`);
       setOpen(null); setReason('');
       reload();
     } catch (err) {
       setMsg(err.message);
+      toast.error(`Could not ${kind} this request.`, err);
     } finally {
       setBusy(false);
     }
@@ -362,7 +365,7 @@ function RequestsTab() {
                   <td data-label="Status"><Chip value={r.status} /></td>
                   <td data-label="Action" className="rd-actions">
                     <button className="rd-mini" onClick={() => { setOpen(r); setReason(r.rejectionReason || ''); setMsg(null); }}>View</button>
-                    {r.status === 'PENDING_REVIEW' && <button className="rd-mini rd-go" onClick={async () => { try { await adminApi.approve(r.id); reload(); } catch (err) { setMsg(err.message); } }}>Approve</button>}
+                    {r.status === 'PENDING_REVIEW' && <button className="rd-mini rd-go" onClick={async () => { try { await adminApi.approve(r.id); toast.success(`Approved. ${r.user.name}'s books are unlocked.`); reload(); } catch (err) { toast.error('Could not approve this request.', err); } }}>Approve</button>}
                   </td>
                 </tr>
               ))}
@@ -370,7 +373,6 @@ function RequestsTab() {
           </table>
         </div>
       )}
-      {msg && !open && <p className="rd-error" role="alert">{msg}</p>}
 
       {open && (
         <div className="rd-modal-back" role="dialog" aria-modal="true" aria-label="Review submission" onClick={e => e.target === e.currentTarget && setOpen(null)}>

@@ -18,20 +18,36 @@ export async function lockReaderGrants(tx: Prisma.TransactionClient, userId: str
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`grants:${userId}`}))`;
 }
 
-/** Opens one book because a task request was approved. Never narrows access the reader already has. */
-export async function grantFromTask(tx: Prisma.TransactionClient, userId: string, bookId: string, expiresAt: Date | null, now: Date) {
-  const key = { userId_bookId: { userId, bookId } };
-  const [mentorship, row] = await Promise.all([
-    tx.mentorshipAccess.findUnique({ where: { userId }, select: { status: true } }),
-    tx.readingAccess.findUnique({ where: key }),
-  ]);
-  const open = row?.status === 'ACTIVE' && (row.expiresAt === null || row.expiresAt > now);
-  const grant =
-    mentorship?.status === 'ACTIVE'
-      ? { source: 'MENTORSHIP' as const, expiresAt: null } // a member's access has no end date
-      : { source: 'TASK' as const, expiresAt: open ? longestExpiry(row.expiresAt, expiresAt) : expiresAt };
-  const data = { status: 'ACTIVE' as const, grantedAt: now, ...grant };
-  await tx.readingAccess.upsert({ where: key, update: data, create: { userId, bookId, ...data } });
+/**
+ * Opens books because a task request was approved. Never narrows access the reader already has.
+ * A fixed number of queries however many books there are: one round trip per book overran the transaction's
+ * 5 second limit on tasks that unlock many books.
+ */
+export async function grantFromTask(tx: Prisma.TransactionClient, userId: string, bookIds: string[], expiresAt: Date | null, now: Date) {
+  if (!bookIds.length) return;
+  const mentorship = await tx.mentorshipAccess.findUnique({ where: { userId }, select: { status: true } });
+  const rows = await tx.readingAccess.findMany({ where: { userId, bookId: { in: bookIds } } });
+  const member = mentorship?.status === 'ACTIVE';
+  const grant = {
+    status: 'ACTIVE' as const,
+    grantedAt: now,
+    source: member ? ('MENTORSHIP' as const) : ('TASK' as const),
+    expiresAt: member ? null : expiresAt, // a member's access has no end date
+  };
+
+  // Books already open for longer than this approval gives keep their own end date.
+  const keep = member
+    ? []
+    : rows
+        .filter((r) => r.status === 'ACTIVE' && (r.expiresAt === null || r.expiresAt > now) && longestExpiry(r.expiresAt, expiresAt) === r.expiresAt)
+        .map((r) => r.id);
+  const replace = rows.map((r) => r.id).filter((id) => !keep.includes(id));
+
+  if (keep.length) await tx.readingAccess.updateMany({ where: { id: { in: keep } }, data: { status: grant.status, grantedAt: now, source: grant.source } });
+  if (replace.length) await tx.readingAccess.updateMany({ where: { id: { in: replace } }, data: grant });
+  const held = new Set(rows.map((r) => r.bookId));
+  const missing = bookIds.filter((bookId) => !held.has(bookId));
+  if (missing.length) await tx.readingAccess.createMany({ data: missing.map((bookId) => ({ userId, bookId, ...grant })), skipDuplicates: true });
 }
 
 /**

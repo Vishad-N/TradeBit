@@ -1,3 +1,4 @@
+import { toast } from '../../lib/toast.js';
 import { useCallback, useEffect, useState } from 'react';
 import { adminApi } from '../../services/readingApi.js';
 
@@ -28,8 +29,9 @@ export default function EnrollmentsTab() {
       if (kind === 'approve') await adminApi.approveEnrollment(row.id);
       else if (kind === 'reject') await adminApi.rejectEnrollment(row.id, reason.trim() || undefined);
       else await adminApi.revokeEnrollment(row.id);
+      toast.success(`${{ approve: 'Approved', reject: 'Rejected', revoke: 'Access withdrawn for' }[kind]} ${row.user.name}.`);
       await load();
-    } catch (e) { setError(e.message); } finally { setBusy(''); }
+    } catch (e) { toast.error(`Could not ${kind} ${row.user.name}.`, e); } finally { setBusy(''); }
   }
 
   return (

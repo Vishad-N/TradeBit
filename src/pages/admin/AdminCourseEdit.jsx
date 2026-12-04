@@ -1,3 +1,4 @@
+import { toast } from '../../lib/toast.js';
 import { typeToConfirm } from '../../lib/confirmDelete.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -172,10 +173,10 @@ function Enrollments({ course }) {
   const [err, setErr] = useState('');
   useEffect(() => { coursesAdminApi.enrollments(course.id).then(setRows).catch((e) => setErr(e.message)); }, [course.id]);
 
-  const run = async (fn) => { setErr(''); try { setRows(await fn()); } catch (x) { setErr(x.message); } };
+  const run = async (fn, done, failed) => { setErr(''); try { setRows(await fn()); toast.success(done); } catch (x) { toast.error(failed, x); } };
   async function add(e) {
     e.preventDefault(); setBusy(true); setErr('');
-    try { setRows(await coursesAdminApi.enroll(course.id, email.trim())); setEmail(''); } catch (x) { setErr(x.message); } finally { setBusy(false); }
+    try { setRows(await coursesAdminApi.enroll(course.id, email.trim())); toast.success(`Access assigned to ${email.trim()}.`); setEmail(''); } catch (x) { toast.error('Could not assign access.', x); } finally { setBusy(false); }
   }
   const status = (r) => (r.status === 'ACTIVE' ? (r.expired ? ['Expired', 'warn'] : ['Active', 'acc']) : r.status === 'PENDING' ? ['Waiting for approval', 'draft'] : r.status === 'REJECTED' ? ['Rejected', 'warn'] : ['Revoked', 'warn']);
   const dates = (r) => (r.status !== 'ACTIVE' ? `Requested ${fmtDate(r.requestedAt)}` : `${fmtDate(r.activatedAt)} → ${r.expiresAt ? `${fmtDate(r.expiresAt)}${r.expired ? '' : ` · ${Math.max(0, Math.ceil((new Date(r.expiresAt) - Date.now()) / 86400000))} days left`}` : 'Lifetime'}`);
@@ -204,14 +205,14 @@ function Enrollments({ course }) {
                 </div>
                 <div className="ca-tools">
                   {r.status === 'PENDING' && <>
-                    <button type="button" className="rd-mini rd-go" onClick={() => run(() => coursesAdminApi.approveEnrollment(course.id, r.userId))}>Approve</button>
-                    <button type="button" className="rd-mini" onClick={() => { const reason = window.prompt('Reason for rejecting (optional):', ''); if (reason !== null) run(() => coursesAdminApi.rejectEnrollment(course.id, r.userId, reason)); }}>Reject</button>
+                    <button type="button" className="rd-mini rd-go" onClick={() => run(() => coursesAdminApi.approveEnrollment(course.id, r.userId), `Approved ${r.name}.`, `Could not approve ${r.name}.`)}>Approve</button>
+                    <button type="button" className="rd-mini" onClick={() => { const reason = window.prompt('Reason for rejecting (optional):', ''); if (reason !== null) run(() => coursesAdminApi.rejectEnrollment(course.id, r.userId, reason), `Rejected ${r.name}.`, `Could not reject ${r.name}.`); }}>Reject</button>
                   </>}
                   {(r.status === 'REJECTED' || r.status === 'REVOKED' || r.expired) && (
-                    <button type="button" className="rd-mini rd-go" onClick={() => run(() => coursesAdminApi.approveEnrollment(course.id, r.userId))}>{r.expired ? 'Renew' : 'Activate'}</button>
+                    <button type="button" className="rd-mini rd-go" onClick={() => run(() => coursesAdminApi.approveEnrollment(course.id, r.userId), `Access activated for ${r.name}.`, `Could not activate ${r.name}.`)}>{r.expired ? 'Renew' : 'Activate'}</button>
                   )}
-                  {r.status === 'ACTIVE' && !r.expired && <button type="button" className="rd-mini" onClick={() => window.confirm(`Withdraw ${r.name}'s access?`) && run(() => coursesAdminApi.revokeEnrollment(course.id, r.userId))}>Revoke</button>}
-                  <IconBtn icon="trash" label={`Remove ${r.name}`} danger onClick={() => window.confirm(`Remove ${r.name} from this course entirely?`) && run(() => coursesAdminApi.unenroll(course.id, r.userId))} />
+                  {r.status === 'ACTIVE' && !r.expired && <button type="button" className="rd-mini" onClick={() => window.confirm(`Withdraw ${r.name}'s access?`) && run(() => coursesAdminApi.revokeEnrollment(course.id, r.userId), `Access withdrawn for ${r.name}.`, `Could not withdraw ${r.name}'s access.`)}>Revoke</button>}
+                  <IconBtn icon="trash" label={`Remove ${r.name}`} danger onClick={() => window.confirm(`Remove ${r.name} from this course entirely?`) && run(() => coursesAdminApi.unenroll(course.id, r.userId), `Removed ${r.name} from this course.`, `Could not remove ${r.name}.`)} />
                 </div>
               </li>
             );

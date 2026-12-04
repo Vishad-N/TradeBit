@@ -162,7 +162,7 @@ export class ReadingService {
       await lockReaderGrants(tx, userId);
       const now = new Date();
       for (const { submissionId, expiresAt, bookIds } of await this.unsyncedGrants(tx, userId)) {
-        for (const bookId of bookIds) await grantFromTask(tx, userId, bookId, expiresAt, now);
+        await grantFromTask(tx, userId, bookIds, expiresAt, now);
         await tx.taskSubmission.update({ where: { id: submissionId }, data: { grantedBookIds: { push: bookIds } } });
       }
     });
@@ -511,9 +511,7 @@ export class ReadingService {
       // Throwing here rolls the status back, so the request stays pending instead of looking approved.
       if (!bookIds.length && sub.task.books.length) throw new ConflictException('Nothing would unlock: every book in this task is now 1% Club only. Make a book public or reject the request.');
       await tx.taskSubmission.update({ where: { id }, data: { grantedBookIds: bookIds, grantedExpiresAt: expiresAt } });
-      for (const bookId of bookIds) {
-        await grantFromTask(tx, sub.userId, bookId, expiresAt, now);
-      }
+      await grantFromTask(tx, sub.userId, bookIds, expiresAt, now);
     });
     forgetAccess(sub.userId);
     return this.getRequest(id);
