@@ -1,4 +1,4 @@
-import { Global, Injectable, Logger, Module, NotFoundException } from '@nestjs/common';
+import { Global, Injectable, Logger, Module, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -114,10 +114,23 @@ class CloudinaryDriver implements Driver {
     const url = resourceType === 'raw'
       ? cloudinary.utils.private_download_url(publicId, '', { resource_type: 'raw', type: 'authenticated' })
       : this.signedUrl(key);
-    const res = await fetch(url);
-    if (res.status === 404) throw notFound();
-    if (!res.ok) throw new Error(`Cloudinary fetch failed (${res.status})`);
-    return Buffer.from(await res.arrayBuffer());
+    // Connections to Cloudinary sometimes time out; try again before giving up.
+    const timeout = resourceType === 'raw' ? 5 * 60 * 1000 : 15_000;
+    let reason = '';
+    for (let attempt = 1; attempt <= CloudinaryDriver.ATTEMPTS; attempt++) {
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(timeout) });
+        if (res.status === 404) throw notFound();
+        if (res.ok) return Buffer.from(await res.arrayBuffer());
+        reason = `HTTP ${res.status}`;
+        if (res.status < 500 && res.status !== 429) break;
+      } catch (e: any) {
+        if (e instanceof NotFoundException) throw e;
+        reason = e?.cause?.code || e?.name || 'network error';
+      }
+      if (attempt < CloudinaryDriver.ATTEMPTS) await new Promise((r) => setTimeout(r, attempt * 500));
+    }
+    throw new ServiceUnavailableException(`Could not fetch the file from Cloudinary (${reason}).`);
   }
 
   async deleteKey(key: string) {

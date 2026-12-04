@@ -266,6 +266,9 @@ button.rd-bar-back{background:none;border:0;color:inherit;font:inherit;font-weig
 .lib-h{margin:0;font-size:clamp(30px,4.4vw,64px);line-height:.98;text-wrap:balance}
 .lib-sub{color:var(--c-60);max-width:560px}
 .lib-sub b{color:var(--c)}
+.lib-search{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:24px;color:var(--c-60)}
+.lib-search input{flex:1 1 240px;max-width:420px;padding:12px 18px;font:inherit;font-size:16px;color:var(--c);background:transparent;border:1px solid var(--c-60);border-radius:999px}
+.lib-search input:focus-visible{outline:2px solid var(--c);outline-offset:2px}
 .lib-meter{height:6px;border-radius:100px;background:var(--c-12);overflow:hidden;max-width:360px}
 .lib-meter b{display:block;height:100%;border-radius:inherit;background:var(--lime);transition:width 1s var(--ease)}
 .lib-admin{margin-top:28px}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { readingApi } from '../../services/readingApi.js';
-import { BookCard, LibrarySkeleton, LockIcon, TaskPanel } from './Library.jsx';
+import { BookCard, LibrarySkeleton, LockIcon, TaskPanel, useBookSearch } from './Library.jsx';
 import BookReader from './BookReader.jsx';
 import BooksArt from './BooksArt.jsx';
 import OfferClock from '../../components/OfferClock.jsx';
@@ -81,6 +81,7 @@ function FreeBanner({ fw }) {
 
 // What a logged-out visitor sees: the real book shelf, every card asking them to log in first.
 function GuestLibrary({ books, onOpen }) {
+  const { box, shown } = useBookSearch(books);
   if (books === null) return <Shell lead="Loading…" />;
   if (books.length === 0) {
     return (
@@ -100,8 +101,9 @@ function GuestLibrary({ books, onOpen }) {
         <p className="lib-sub">Browse the library below. Log in (it is free) when you are ready to open a book, and we will bring you straight back to it.</p>
         <Link className="btn btn-lime" style={{ width: 'fit-content' }} to="/login?next=/read/books">Log in to read <span className="ar">→</span></Link>
       </header>
+      {box}
       <ul className="lib-grid">
-        {books.map((b, i) => <BookCard key={b.id} book={{ ...b, state: 'GUEST', task: null }} index={i} onOpen={onOpen} />)}
+        {shown.map((b, i) => <BookCard key={b.id} book={{ ...b, state: 'GUEST', task: null }} index={i} onOpen={onOpen} />)}
       </ul>
     </section>
   );
@@ -119,6 +121,7 @@ function ReaderPage() {
   const [toast, setToast] = useState(null);
   const prev = useRef(null);
   const openId = params.get('book');
+  const { box, shown } = useBookSearch(lib?.books);
 
   const apply = useCallback(next => {
     // A book that was waiting and is now open just got approved: celebrate it.
@@ -258,9 +261,10 @@ function ReaderPage() {
       {mentorship && <MentorshipNotice state={lib.mentorshipPayment} />}
       {fw && <FreeBanner fw={fw} />}
 
+      {lib.books.length > 0 && box}
       {lib.books.length > 0 && (
         <ul className="lib-grid">
-          {lib.books.map((b, i) => (
+          {shown.map((b, i) => (
             <BookCard key={b.id} book={b} index={i} fresh={fresh.includes(b.id)} onOpen={x => { setSubmitError(null); select(x.id); }} />
           ))}
         </ul>

@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { API_URL } from '../../services/api.js';
+import { readingApi } from '../../services/readingApi.js';
 
 // Cover palettes, in the site's colours. Chosen by position so a book keeps its colour while the list is stable.
 const COVERS = [
@@ -156,6 +157,36 @@ export function TaskPanel({ book, busy, error, onClose, onSubmit }) {
       </aside>
     </div>
   );
+}
+
+// Search box plus the books to show for it: all of them while empty, otherwise the server's matches in ranked order.
+export function useBookSearch(books) {
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState(null); // { q, ids } or { q, failed }
+  const q = query.trim();
+
+  useEffect(() => {
+    if (!q) return undefined;
+    let live = true;
+    const t = setTimeout(() => {
+      readingApi.search(q).then(r => live && setResult({ q, ids: r.ids }), () => live && setResult({ q, failed: true }));
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [q]);
+
+  // While the next answer is on its way the previous one stays on screen.
+  const ids = q ? result?.ids : null;
+  const byId = new Map((books || []).map(b => [b.id, b]));
+  const shown = ids ? ids.map(id => byId.get(id)).filter(Boolean) : books || [];
+  const note = !q ? '' : result?.q !== q ? 'Searching…' : result.failed ? 'Search is unavailable right now.' : shown.length === 0 ? `No books match “${q}”.` : `${shown.length} found`;
+
+  const box = (
+    <div className="lib-search" role="search">
+      <input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search books" aria-label="Search books" maxLength={100} />
+      <span role="status">{note}</span>
+    </div>
+  );
+  return { box, shown };
 }
 
 export function LibrarySkeleton() {

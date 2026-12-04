@@ -30,6 +30,7 @@ import { StorageService } from '../storage/storage.service';
 import { AuthGuard, AuthUser, CurrentUser, Roles } from '../auth/auth.guard';
 import { pageKey } from '../books/books.module';
 import { auditDelete } from '../audit/audit';
+import { searchBooks } from './book-search';
 import { computeWindow, covers, FreeScheduleService } from './free-schedule';
 import { forgetAccess, getAccess, setAccess } from './access-memo';
 import { grantFromTask, lockReaderGrants, reconcileAccess } from './grants';
@@ -296,6 +297,18 @@ export class ReadingService {
         cover: b.coverKey ? `/books/${b.id}/cover?v=${b.updatedAt.getTime()}` : null,
       })),
     };
+  }
+
+  /** Typo-tolerant search over the books the library shows. Returns ids only, so it reveals nothing the catalog doesn't. */
+  async search(q: unknown) {
+    const query = typeof q === 'string' ? q.trim().slice(0, 100) : '';
+    if (!query) return { ids: [] };
+    const books = await this.prisma.book.findMany({
+      where: { isActive: true, status: 'READY' },
+      select: { id: true, title: true, description: true, updatedAt: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    return { ids: await searchBooks(books, query) };
   }
 
   /** Has access to any of these books run out? (Revoked access is not "expired" and cannot be renewed this way.) */
@@ -663,6 +676,11 @@ class PublicReadingController {
   @Get('catalog')
   catalog() {
     return this.reading.catalog();
+  }
+
+  @Get('search')
+  search(@Query('q') q?: string) {
+    return this.reading.search(q);
   }
 }
 

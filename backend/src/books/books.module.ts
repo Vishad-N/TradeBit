@@ -22,6 +22,9 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Prisma } from '@prisma/client';
 import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
@@ -46,6 +49,13 @@ function sniffCover(buf: Buffer): { ext: 'jpg' | 'png' | 'webp'; mime: string } 
   if (buf.length > 12 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { ext: 'png', mime: 'image/png' };
   if (buf.length > 12 && buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP') return { ext: 'webp', mime: 'image/webp' };
   return null;
+}
+
+/** Network failures often carry no message of their own (AggregateError), only codes. */
+function describeError(e: any): string {
+  if (e?.message) return e.cause?.code ? `${e.message} (${e.cause.code})` : e.message;
+  const code = e?.code || e?.errors?.[0]?.code || e?.cause?.code;
+  return code ? `Network error (${code}). Press Retry.` : 'Processing failed';
 }
 
 export class CreateBookDto {
@@ -86,6 +96,8 @@ export const pageKey = (bookId: string, page: number) => `books/${bookId}/pages/
 @Injectable()
 export class BooksService implements OnModuleInit {
   private readonly log = new Logger('Books');
+  /** Books are converted one at a time: converting several together runs a small server out of memory. */
+  private queue: Promise<void> = Promise.resolve();
   constructor(private readonly prisma: PrismaService, private readonly storage: StorageService, private readonly pdf: PdfProcessor) {}
 
   /** Processing runs in memory, so a restart kills it. Mark those books FAILED so the admin can press Retry. */
@@ -122,7 +134,7 @@ export class BooksService implements OnModuleInit {
     await this.prisma.book.update({ where: { id: book.id }, data: { originalFilePath: originalKey } });
 
     // Process in the background so the upload request returns immediately.
-    setImmediate(() => this.process(book.id, file.buffer));
+    this.enqueue(book.id, originalKey); // read back from storage, so waiting uploads hold no memory
     return this.prisma.book.findUniqueOrThrow({ where: { id: book.id }, select: bookSelect });
   }
 
@@ -136,7 +148,7 @@ export class BooksService implements OnModuleInit {
     const book = await this.prisma.book.create({
       data: { title: dto.title.trim(), description: dto.description?.trim() ?? '', clubOnly: dto.clubOnly === true, originalFilePath: `${LINK_PREFIX}${url}`, status: 'PROCESSING' },
     });
-    setImmediate(() => this.process(book.id, url));
+    this.enqueue(book.id, book.originalFilePath);
     return this.prisma.book.findUniqueOrThrow({ where: { id: book.id }, select: bookSelect });
   }
 
@@ -144,23 +156,34 @@ export class BooksService implements OnModuleInit {
     const book = await this.prisma.book.findUnique({ where: { id } });
     if (!book) throw new NotFoundException('Book not found');
     if (book.status === 'PROCESSING') throw new BadRequestException('Book is already being processed');
-    const source = book.originalFilePath.startsWith(LINK_PREFIX) ? book.originalFilePath.slice(LINK_PREFIX.length) : await this.storage.get(book.originalFilePath);
     await this.prisma.book.update({ where: { id }, data: { status: 'PROCESSING', processingError: null } });
-    setImmediate(() => this.process(id, source));
+    this.enqueue(id, book.originalFilePath);
     return this.prisma.book.findUniqueOrThrow({ where: { id }, select: bookSelect });
   }
 
-  private async process(bookId: string, source: Buffer | string) {
+  private enqueue(bookId: string, source: string) {
+    this.queue = this.queue.then(() => this.process(bookId, source));
+  }
+
+  /** `source` is the book's originalFilePath: a "link:" URL or the storage key of an uploaded PDF. */
+  private async process(bookId: string, source: string) {
+    let dir: string | undefined;
     try {
-      const pdf = typeof source === 'string' ? await fetchPdfFromLink(source, MAX_LINK_PDF_BYTES) : source;
-      const pageCount = await this.pdf.renderPages(pdf, (n, jpeg) => this.storage.put(pageKey(bookId, n), jpeg, 'image/jpeg'));
+      dir = await mkdtemp(join(tmpdir(), 'book-'));
+      const file = join(dir, 'book.pdf');
+      if (source.startsWith(LINK_PREFIX)) await fetchPdfFromLink(source.slice(LINK_PREFIX.length), MAX_LINK_PDF_BYTES, file);
+      else await writeFile(file, await this.storage.get(source));
+      const pageCount = await this.pdf.renderPages(file, (n, jpeg) => this.storage.put(pageKey(bookId, n), jpeg, 'image/jpeg'));
       await this.prisma.book.update({ where: { id: bookId }, data: { pageCount, status: 'READY', processingError: null } });
       this.log.log(`Book ${bookId} ready (${pageCount} pages)`);
     } catch (e: any) {
-      this.log.error(`Book ${bookId} processing failed: ${e?.message}`);
+      const reason = describeError(e);
+      this.log.error(`Book ${bookId} processing failed: ${reason}`);
       await this.prisma.book
-        .update({ where: { id: bookId }, data: { status: 'FAILED', processingError: String(e?.message || 'Processing failed').slice(0, 500) } })
+        .update({ where: { id: bookId }, data: { status: 'FAILED', processingError: reason.slice(0, 500) } })
         .catch(() => undefined);
+    } finally {
+      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 

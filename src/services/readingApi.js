@@ -10,6 +10,7 @@ export const authApi = {
 export const readingApi = {
   library: () => api.get('/reading/library'),
   catalog: () => api.get('/reading/catalog'), // public: the book list for logged-out visitors
+  search: (q) => api.get(`/reading/search?q=${encodeURIComponent(q)}`),
   submitTask: (taskId) => api.post(`/reading/tasks/${taskId}/submit`),
   startSession: (bookId) => api.post(`/reading/books/${bookId}/session`),
   // Pages are fetched with the auth + session headers (an <img src> cannot send them) and shown from a blob URL.

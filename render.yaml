@@ -44,6 +44,12 @@ services:
       - key: CLOUDINARY_API_SECRET
         sync: false
 
+      # Book search. Needs a hosted Elasticsearch/OpenSearch (e.g. Bonsai's free sandbox); unset = plain matching without typo tolerance.
+      - key: ELASTICSEARCH_URL
+        sync: false
+      - key: ELASTICSEARCH_API_KEY
+        sync: false
+
       - key: MAX_PDF_MB
         value: '50'
       - key: PAGE_RENDER_SCALE

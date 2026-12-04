@@ -1,9 +1,11 @@
 import { BadRequestException } from '@nestjs/common';
 import { lookup } from 'node:dns/promises';
 import { lookup as lookupCb } from 'node:dns';
+import { createWriteStream } from 'node:fs';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 const MAX_REDIRECTS = 5;
 const TIMEOUT_MS = Number(process.env.LINK_FETCH_TIMEOUT_MS) || 10 * 60 * 1000;
@@ -109,22 +111,31 @@ async function get(raw: string, signal: AbortSignal): Promise<Response> {
   throw new BadRequestException('The link redirected too many times.');
 }
 
-async function readCapped(res: Response, maxBytes: number): Promise<Buffer> {
-  const mb = Math.round(maxBytes / 1024 / 1024);
+/** Streams the body to a file, so a large book is never held in memory. */
+async function saveCapped(res: Response, maxBytes: number, dest: string): Promise<void> {
+  const tooLarge = () => new BadRequestException(`The file is larger than ${Math.round(maxBytes / 1024 / 1024)}MB.`);
   const declared = Number(res.headers.get('content-length'));
-  if (declared && declared > maxBytes) throw new BadRequestException(`The file is larger than ${mb}MB.`);
-  const chunks: Buffer[] = [];
+  if (declared && declared > maxBytes) throw tooLarge();
   let total = 0;
-  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-    total += chunk.length;
-    if (total > maxBytes) throw new BadRequestException(`The file is larger than ${mb}MB.`);
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
+  let head = Buffer.alloc(0);
+  const notPdf = () => new BadRequestException('The link did not return a PDF. Check it is shared as "Anyone with the link" and points to the file.');
+  await pipeline(
+    res.body as unknown as AsyncIterable<Uint8Array>,
+    async function* (source: AsyncIterable<Uint8Array>) {
+      for await (const chunk of source) {
+        total += chunk.length;
+        if (total > maxBytes) throw tooLarge();
+        if (head.length < 5) head = Buffer.concat([head, chunk.subarray(0, 5 - head.length)]);
+        yield chunk;
+      }
+    },
+    createWriteStream(dest),
+  );
+  if (head.toString('latin1') !== '%PDF-') throw notPdf();
 }
 
 /** Downloads a PDF from a share/direct link, handling Google Drive's large-file confirmation page. */
-export async function fetchPdfFromLink(link: string, maxBytes: number): Promise<Buffer> {
+export async function fetchPdfFromLink(link: string, maxBytes: number, dest: string): Promise<void> {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   let res = await get(toDirectLink(link), signal);
 
@@ -132,21 +143,16 @@ export async function fetchPdfFromLink(link: string, maxBytes: number): Promise<
   if ((res.headers.get('content-type') || '').includes('text/html')) {
     const page = await res.text();
     const action = page.match(/<form[^>]+action="([^"]+)"/)?.[1]?.replace(/&amp;/g, '&');
-    if (action) {
-      const target = new URL(action);
-      for (const m of page.matchAll(/<input[^>]+type="hidden"[^>]*>/g)) {
-        const name = m[0].match(/name="([^"]+)"/)?.[1];
-        const value = m[0].match(/value="([^"]*)"/)?.[1] ?? '';
-        if (name) target.searchParams.set(name, value.replace(/&amp;/g, '&'));
-      }
-      res = await get(target.toString(), signal);
+    if (!action) throw new BadRequestException('The link returned a web page, not a PDF. Check it is shared as "Anyone with the link" and points to the file.');
+    const target = new URL(action);
+    for (const m of page.matchAll(/<input[^>]+type="hidden"[^>]*>/g)) {
+      const name = m[0].match(/name="([^"]+)"/)?.[1];
+      const value = m[0].match(/value="([^"]*)"/)?.[1] ?? '';
+      if (name) target.searchParams.set(name, value.replace(/&amp;/g, '&'));
     }
+    res = await get(target.toString(), signal);
   }
 
   if (!res.ok) throw new BadRequestException(`The link could not be downloaded (HTTP ${res.status}). Is it shared as "Anyone with the link"?`);
-  const buf = await readCapped(res, maxBytes);
-  if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') {
-    throw new BadRequestException('The link did not return a PDF. Check it is shared as "Anyone with the link" and points to the file.');
-  }
-  return buf;
+  await saveCapped(res, maxBytes, dest);
 }
